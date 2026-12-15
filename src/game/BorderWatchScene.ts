@@ -1,5 +1,13 @@
 import Phaser from 'phaser';
 import {
+  CHARACTER_ROSTER,
+  type CharacterDefinition,
+  DEFAULT_CHARACTER_ID,
+  getCharacterById,
+  loadTrimmedSpriteCharacter,
+  type SpriteCharacterData,
+} from './characters';
+import {
   applyCustomFaceToScene,
   CUSTOM_FACE_KEY,
   DEFAULT_FACE_KEY,
@@ -46,6 +54,7 @@ class HumanTarget {
   public active = true;
 
   private shadow: Phaser.GameObjects.Ellipse;
+  private proceduralGroup: Phaser.GameObjects.Container;
   private backLeg: Phaser.GameObjects.Graphics;
   private frontLeg: Phaser.GameObjects.Graphics;
   private backArm: Phaser.GameObjects.Graphics;
@@ -56,6 +65,14 @@ class HumanTarget {
   private faceSprite: Phaser.GameObjects.Image;
   private cap: Phaser.GameObjects.Graphics;
   private hitFlash: Phaser.GameObjects.Graphics;
+
+  private spriteWrapper: Phaser.GameObjects.Container;
+  private characterSprite: Phaser.GameObjects.Image;
+  private spriteHitFlash: Phaser.GameObjects.Image;
+  private characterKind: 'procedural' | 'sprite' = 'procedural';
+  private spriteData: SpriteCharacterData | null = null;
+  private spriteScale = 1;
+  private headSplitRatio = 0.42;
 
   private targetX = 640;
   private targetY = 460;
@@ -144,8 +161,8 @@ class HumanTarget {
     this.hitFlash.fillRoundedRect(-9, -32, 18, 32, 4);
     this.hitFlash.setAlpha(0);
 
-    this.container.add([
-      this.shadow,
+    this.proceduralGroup = scene.add.container(0, 0);
+    this.proceduralGroup.add([
       this.backLeg,
       this.backArm,
       this.torso,
@@ -155,8 +172,45 @@ class HumanTarget {
       this.hitFlash,
     ]);
 
+    // Sprite character container (for transparent PNG/cartoon characters)
+    this.spriteWrapper = scene.add.container(0, 0);
+    this.characterSprite = scene.add.image(0, 0, initialFaceKey).setOrigin(0.5, 0.99);
+    this.spriteHitFlash = scene.add
+      .image(0, 0, initialFaceKey)
+      .setOrigin(0.5, 0.99)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setAlpha(0);
+    this.spriteWrapper.add([this.characterSprite, this.spriteHitFlash]);
+    this.spriteWrapper.setVisible(false);
+
+    this.container.add([this.shadow, this.proceduralGroup, this.spriteWrapper]);
+
     this.updateScaleAndDepth();
     this.pickNextWaypoint();
+  }
+
+  public setCharacter(def: CharacterDefinition, spriteData: SpriteCharacterData | null) {
+    if (def.kind === 'sprite' && spriteData) {
+      this.characterKind = 'sprite';
+      this.spriteData = spriteData;
+      this.headSplitRatio = def.headSplitRatio ?? 0.42;
+      this.spriteScale = (def.displayHeight ?? 102) / spriteData.height;
+
+      this.characterSprite.setTexture(spriteData.textureKey);
+      this.characterSprite.setScale(this.spriteScale);
+
+      this.spriteHitFlash.setTexture(spriteData.textureKey);
+      this.spriteHitFlash.setScale(this.spriteScale);
+      this.spriteHitFlash.setAlpha(0);
+
+      this.proceduralGroup.setVisible(false);
+      this.spriteWrapper.setVisible(true);
+    } else {
+      this.characterKind = 'procedural';
+      this.spriteData = null;
+      this.proceduralGroup.setVisible(true);
+      this.spriteWrapper.setVisible(false);
+    }
   }
 
   public setFaceTexture(key: string) {
@@ -166,8 +220,8 @@ class HumanTarget {
 
   public setAmbientTint(tint: number) {
     this.faceSprite.setTint(tint);
+    this.characterSprite.setTint(tint);
     this.container.setAlpha(this.hitLocked ? this.container.alpha : 1);
-    // Darken body subtly in night mode via subtle alpha-tinted overlay feel on face + container children
     const darkMix = tint === 0xffffff ? 1 : 0.92;
     this.torso.setAlpha(darkMix);
     this.frontLeg.setAlpha(darkMix);
@@ -199,6 +253,7 @@ class HumanTarget {
   public respawnAtEdge(scene: Phaser.Scene) {
     scene.tweens.killTweensOf(this.container);
     scene.tweens.killTweensOf(this.hitFlash);
+    scene.tweens.killTweensOf(this.spriteHitFlash);
 
     this.active = true;
     this.hitLocked = false;
@@ -212,6 +267,9 @@ class HumanTarget {
     this.container.setPosition(this.x, this.y);
     this.container.setAlpha(1);
     this.hitFlash.setAlpha(0);
+    this.spriteHitFlash.setAlpha(0);
+    this.spriteWrapper.setPosition(0, 0);
+    this.spriteWrapper.setRotation(0);
     this.frontLeg.rotation = 0;
     this.backLeg.rotation = 0;
     this.frontArm.rotation = 0;
@@ -228,17 +286,29 @@ class HumanTarget {
   public playHitReaction(scene: Phaser.Scene, isHeadshot: boolean, onComplete: () => void) {
     this.active = false;
     this.hitLocked = true;
-    this.hitFlash.clear();
-    this.hitFlash.fillStyle(isHeadshot ? 0xfde047 : 0xffffff, 0.85);
-    this.hitFlash.fillCircle(0, -80, 12);
-    this.hitFlash.fillRoundedRect(-13, -67, 26, 38, 6);
-    this.hitFlash.fillRoundedRect(-9, -32, 18, 32, 4);
-    this.hitFlash.setAlpha(1);
-    scene.tweens.add({
-      targets: this.hitFlash,
-      alpha: 0,
-      duration: 180,
-    });
+
+    if (this.characterKind === 'sprite') {
+      this.spriteHitFlash.setTint(isHeadshot ? 0xfde047 : 0xffffff);
+      this.spriteHitFlash.setAlpha(0.95);
+      scene.tweens.add({
+        targets: this.spriteHitFlash,
+        alpha: 0,
+        duration: 180,
+      });
+    } else {
+      this.hitFlash.clear();
+      this.hitFlash.fillStyle(isHeadshot ? 0xfde047 : 0xffffff, 0.85);
+      this.hitFlash.fillCircle(0, -80, 12);
+      this.hitFlash.fillRoundedRect(-13, -67, 26, 38, 6);
+      this.hitFlash.fillRoundedRect(-9, -32, 18, 32, 4);
+      this.hitFlash.setAlpha(1);
+      scene.tweens.add({
+        targets: this.hitFlash,
+        alpha: 0,
+        duration: 180,
+      });
+    }
+
     scene.tweens.add({
       targets: this.container,
       alpha: 0,
@@ -262,6 +332,8 @@ class HumanTarget {
       this.backArm.rotation = Phaser.Math.Linear(this.backArm.rotation, 0, 0.18);
       this.torso.y = Phaser.Math.Linear(this.torso.y, 0, 0.18);
       this.headContainer.y = Phaser.Math.Linear(this.headContainer.y, -68, 0.18);
+      this.spriteWrapper.y = Phaser.Math.Linear(this.spriteWrapper.y, 0, 0.18);
+      this.spriteWrapper.rotation = Phaser.Math.Linear(this.spriteWrapper.rotation, 0, 0.18);
       this.currentSwing = this.frontLeg.rotation;
       this.currentBob = this.torso.y;
       return;
@@ -303,6 +375,10 @@ class HumanTarget {
     this.torso.y = bob;
     this.headContainer.y = -68 + bob;
 
+    // Gentle, proportional walk bounce & sway for transparent sprite characters
+    this.spriteWrapper.y = Math.abs(Math.sin(this.walkCycle)) * -3.4;
+    this.spriteWrapper.rotation = Math.sin(this.walkCycle) * 0.042;
+
     this.container.setPosition(this.x, this.y);
     this.updateScaleAndDepth();
   }
@@ -340,6 +416,38 @@ class HumanTarget {
     // Transform world coordinates into target's local unscaled & unflipped space
     const lx = (px - this.x) / (this.facing * this.currentScale);
     const ly = (py - this.y) / this.currentScale;
+
+    if (this.characterKind === 'sprite' && this.spriteData) {
+      const dx = lx;
+      const dy = ly - this.spriteWrapper.y;
+      const cos = Math.cos(-this.spriteWrapper.rotation);
+      const sin = Math.sin(-this.spriteWrapper.rotation);
+      const rx = dx * cos - dy * sin;
+      const ry = dx * sin + dy * cos;
+
+      const { width, height, alphaData } = this.spriteData;
+      const tx = Math.round(rx / this.spriteScale + 0.5 * width);
+      const ty = Math.round(ry / this.spriteScale + 0.99 * height);
+
+      if (tx < 0 || tx >= width || ty < 0 || ty >= height) return null;
+
+      // Sample 3x3 pixel neighborhood so crisp cartoon outline strokes register reliably
+      let maxAlpha = 0;
+      for (let oy = -2; oy <= 2; oy++) {
+        const sy = ty + oy;
+        if (sy < 0 || sy >= height) continue;
+        for (let ox = -2; ox <= 2; ox++) {
+          const sx = tx + ox;
+          if (sx < 0 || sx >= width) continue;
+          const a = alphaData[(sy * width + sx) * 4 + 3];
+          if (a > maxAlpha) maxAlpha = a;
+        }
+      }
+
+      if (maxAlpha < 60) return null;
+      return ty / height <= this.headSplitRatio ? 'head' : 'body';
+    }
+
     const bob = this.currentBob;
 
     // 1. Headshot zone (face circle + cap + neck, synced with headContainer bob)
@@ -406,16 +514,20 @@ export class BorderWatchScene extends Phaser.Scene {
   private timeLeft = 60;
   private lastWholeSecond = 60;
   private customFaceUrl: string | null = null;
+  private selectedCharacterId = DEFAULT_CHARACTER_ID;
+  private spriteCache = new Map<string, SpriteCharacterData>();
 
   constructor(
     callbacks: SceneCallbacks,
     initialEnvMode: EnvironmentMode = 'day',
-    initialFaceUrl: string | null = null
+    initialFaceUrl: string | null = null,
+    initialCharacterId: string = DEFAULT_CHARACTER_ID
   ) {
     super({ key: 'BorderWatchScene' });
     this.callbacks = callbacks;
     this.envMode = initialEnvMode;
     this.customFaceUrl = initialFaceUrl;
+    this.selectedCharacterId = initialCharacterId;
   }
 
   create() {
@@ -449,6 +561,11 @@ export class BorderWatchScene extends Phaser.Scene {
       });
     }
 
+    // Load all roster sprite characters and apply currently selected character
+    this.preloadCharacterSprites().then(() => {
+      this.applySelectedCharacter();
+    });
+
     // Subtle flashlight / NVG beam in Night mode below scope overlay
     this.nightBeam = this.add
       .image(640, 360, 'night-flashlight-beam')
@@ -480,6 +597,39 @@ export class BorderWatchScene extends Phaser.Scene {
     });
 
     this.setPhase('TITLE_MENU');
+  }
+
+  private async preloadCharacterSprites() {
+    const spriteDefs = CHARACTER_ROSTER.filter((c) => c.kind === 'sprite');
+    await Promise.all(
+      spriteDefs.map(async (def) => {
+        if (this.spriteCache.has(def.id)) return;
+        const data = await loadTrimmedSpriteCharacter(this, def);
+        if (data) {
+          this.spriteCache.set(def.id, data);
+        }
+      })
+    );
+  }
+
+  private applySelectedCharacter() {
+    if (!this.target) return;
+    const def = getCharacterById(this.selectedCharacterId);
+    const spriteData = this.spriteCache.get(def.id) ?? null;
+    this.target.setCharacter(def, spriteData);
+  }
+
+  public async setSelectedCharacter(characterId: string) {
+    this.selectedCharacterId = characterId;
+    if (!this.scene?.isActive()) return;
+    const def = getCharacterById(characterId);
+    if (def.kind === 'sprite' && !this.spriteCache.has(def.id)) {
+      const data = await loadTrimmedSpriteCharacter(this, def);
+      if (data) {
+        this.spriteCache.set(def.id, data);
+      }
+    }
+    this.applySelectedCharacter();
   }
 
   public async setCustomFace(dataUrl: string | null) {
@@ -547,8 +697,8 @@ export class BorderWatchScene extends Phaser.Scene {
       grass.setTint(tint);
     }
 
-    // Target tint (slightly brighter than forest foliage so silhouette stays readable in scope)
-    const targetNight = Phaser.Display.Color.IntegerToColor(0x88a4b2);
+    // Target tint (brighter in Night mode so both Forest Ranger and Blue Sari Traveler stay visible)
+    const targetNight = Phaser.Display.Color.IntegerToColor(0x9fb8c7);
     const tInterp = Phaser.Display.Color.Interpolate.ColorWithColor(
       dayColor,
       targetNight,
@@ -565,7 +715,7 @@ export class BorderWatchScene extends Phaser.Scene {
     }
 
     // Scope scrim opacity & night-vision / flashlight lens glow
-    const scrimAlpha = Phaser.Math.Linear(0.72, 0.9, factor);
+    const scrimAlpha = Phaser.Math.Linear(0.72, 0.95, factor);
     const scrimColor = factor > 0.5 ? 0x02070d : 0x060d09;
     for (const scrim of this.scopeScrims) {
       scrim.setFillStyle(scrimColor, scrimAlpha);
@@ -662,7 +812,7 @@ export class BorderWatchScene extends Phaser.Scene {
       if (!canvasTex) return;
       const ctx = canvasTex.getContext();
 
-      ctx.fillStyle = isNight ? 'rgba(2, 7, 13, 0.90)' : 'rgba(6, 13, 9, 0.72)';
+      ctx.fillStyle = isNight ? 'rgba(2, 7, 13, 0.95)' : 'rgba(6, 13, 9, 0.72)';
       ctx.fillRect(0, 0, size, size);
 
       ctx.save();

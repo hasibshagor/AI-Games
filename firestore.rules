@@ -1,0 +1,306 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Global Security Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'hrshagor42@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isAllowedAudioMime(mimeType) {
+      return mimeType is string && mimeType in ['audio/mpeg', 'audio/wav', 'audio/ogg'];
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidCustomMusicConfig(data) {
+      return data.keys().hasAll([
+          'active',
+          'trackId',
+          'fileName',
+          'mimeType',
+          'sizeBytes',
+          'chunkCount',
+          'updatedByUid',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'active',
+          'trackId',
+          'fileName',
+          'mimeType',
+          'sizeBytes',
+          'chunkCount',
+          'updatedByUid',
+          'updatedAt'
+        ]) &&
+        data.active is bool &&
+        data.trackId is string &&
+        data.trackId.size() >= 1 &&
+        data.trackId.size() <= 80 &&
+        data.trackId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.fileName is string &&
+        data.fileName.size() <= 160 &&
+        isAllowedAudioMime(data.mimeType) &&
+        data.sizeBytes is int &&
+        data.sizeBytes >= 0 &&
+        data.sizeBytes <= 10485760 &&
+        data.chunkCount is int &&
+        data.chunkCount >= 0 &&
+        data.chunkCount <= 32 &&
+        data.updatedByUid is string &&
+        data.updatedByUid.size() >= 1 &&
+        data.updatedByUid.size() <= 128 &&
+        data.updatedByUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.updatedByUid == request.auth.uid &&
+        data.updatedAt == request.time &&
+        (
+          (
+            data.active == false &&
+            data.trackId == 'default' &&
+            data.fileName.size() == 0 &&
+            data.sizeBytes == 0 &&
+            data.chunkCount == 0
+          ) ||
+          (
+            data.active == true &&
+            data.trackId != 'default' &&
+            data.fileName.size() >= 1 &&
+            data.sizeBytes >= 1 &&
+            data.chunkCount >= 1
+          )
+        );
+    }
+
+    function isValidMusicTrack(data, trackId) {
+      return data.keys().hasAll([
+          'trackId',
+          'fileName',
+          'mimeType',
+          'sizeBytes',
+          'chunkCount',
+          'uploadedByUid',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'trackId',
+          'fileName',
+          'mimeType',
+          'sizeBytes',
+          'chunkCount',
+          'uploadedByUid',
+          'createdAt'
+        ]) &&
+        data.trackId is string &&
+        data.trackId.size() >= 1 &&
+        data.trackId.size() <= 80 &&
+        data.trackId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.trackId == trackId &&
+        data.trackId != 'default' &&
+        data.fileName is string &&
+        data.fileName.size() >= 1 &&
+        data.fileName.size() <= 160 &&
+        isAllowedAudioMime(data.mimeType) &&
+        data.sizeBytes is int &&
+        data.sizeBytes >= 1 &&
+        data.sizeBytes <= 10485760 &&
+        data.chunkCount is int &&
+        data.chunkCount >= 1 &&
+        data.chunkCount <= 32 &&
+        data.uploadedByUid is string &&
+        data.uploadedByUid.size() >= 1 &&
+        data.uploadedByUid.size() <= 128 &&
+        data.uploadedByUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.uploadedByUid == request.auth.uid &&
+        data.createdAt == request.time;
+    }
+
+    function isValidMusicTrackChunk(data, trackId, chunkId) {
+      return data.keys().hasAll(['trackId', 'index', 'data', 'uploadedByUid']) &&
+        data.keys().hasOnly(['trackId', 'index', 'data', 'uploadedByUid']) &&
+        data.trackId is string &&
+        data.trackId.size() >= 1 &&
+        data.trackId.size() <= 80 &&
+        data.trackId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.trackId == trackId &&
+        data.index is int &&
+        data.index >= 0 &&
+        data.index < 32 &&
+        chunkId.matches('^chunk_[0-9]{4}$') &&
+        data.data is string &&
+        data.data.size() >= 1 &&
+        data.data.size() <= 500000 &&
+        data.uploadedByUid is string &&
+        data.uploadedByUid.size() >= 1 &&
+        data.uploadedByUid.size() <= 128 &&
+        data.uploadedByUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.uploadedByUid == request.auth.uid;
+    }
+
+    function isValidLeaderboardEntry(data, playerUid) {
+      return data.keys().hasAll(['uid', 'displayName', 'bestScore', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'bestScore', 'updatedAt']) &&
+        data.uid is string &&
+        data.uid.size() >= 1 &&
+        data.uid.size() <= 128 &&
+        data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.uid == playerUid &&
+        data.uid == request.auth.uid &&
+        data.displayName is string &&
+        data.displayName.size() >= 2 &&
+        data.displayName.size() <= 24 &&
+        data.bestScore is int &&
+        data.bestScore >= 0 &&
+        data.bestScore <= 5000 &&
+        data.updatedAt == request.time;
+    }
+
+    // 4. Connection Health Check (Read-only single-doc probe)
+    match /test/{testId} {
+      allow get: if isValidId(testId) && testId == 'connection';
+      allow list, create, update, delete: if false;
+    }
+
+    // 5. Admin Directory (PII isolated)
+    match /admins/{adminUid} {
+      allow get: if isVerifiedUser() && isValidId(adminUid) && (request.auth.uid == adminUid || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    // 6. Global Game Settings (Public single-doc read so all players hear the active music; Admin-only writes)
+    match /game_settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'custom_music';
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(settingId) &&
+        settingId == 'custom_music' &&
+        isValidCustomMusicConfig(incoming()) &&
+        isAdmin() &&
+        (
+          incoming().active == false ||
+          exists(/databases/$(database)/documents/music_tracks/$(incoming().trackId))
+        );
+
+      allow update: if isVerifiedUser() &&
+        isValidId(settingId) &&
+        settingId == 'custom_music' &&
+        isValidCustomMusicConfig(incoming()) &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'active',
+          'trackId',
+          'fileName',
+          'mimeType',
+          'sizeBytes',
+          'chunkCount',
+          'updatedByUid',
+          'updatedAt'
+        ]) &&
+        (
+          incoming().active == false ||
+          exists(/databases/$(database)/documents/music_tracks/$(incoming().trackId))
+        );
+
+      allow delete: if false;
+    }
+
+    // 7. Custom Music Tracks & Chunks (Public get by ID; immutable after creation; Admin-only create/delete)
+    match /music_tracks/{trackId} {
+      allow get: if isValidId(trackId) && trackId != 'default';
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(trackId) &&
+        isValidMusicTrack(incoming(), trackId) &&
+        isAdmin();
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser() && isValidId(trackId) && isAdmin();
+
+      match /chunks/{chunkId} {
+        allow get: if isValidId(trackId) &&
+          isValidId(chunkId) &&
+          chunkId.matches('^chunk_[0-9]{4}$') &&
+          exists(/databases/$(database)/documents/music_tracks/$(trackId));
+
+        allow list: if false;
+
+        allow create: if isVerifiedUser() &&
+          isValidId(trackId) &&
+          isValidId(chunkId) &&
+          isValidMusicTrackChunk(incoming(), trackId, chunkId) &&
+          isAdmin() &&
+          exists(/databases/$(database)/documents/music_tracks/$(trackId)) &&
+          get(/databases/$(database)/documents/music_tracks/$(trackId)).data.uploadedByUid == request.auth.uid;
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(trackId) &&
+          isValidId(chunkId) &&
+          isAdmin();
+      }
+    }
+
+    // 8. Global Leaderboard (Public Top-10 read; Self-only create/update; Never lower bestScore)
+    match /leaderboard/{playerUid} {
+      allow get: if isValidId(playerUid);
+      allow list: if resource.data.bestScore >= 0 &&
+        request.query.limit <= 10;
+
+      allow create: if isSignedIn() &&
+        isValidId(playerUid) &&
+        request.auth.uid == playerUid &&
+        isValidLeaderboardEntry(incoming(), playerUid);
+
+      allow update: if isSignedIn() &&
+        isValidId(playerUid) &&
+        request.auth.uid == playerUid &&
+        isValidLeaderboardEntry(incoming(), playerUid) &&
+        incoming().uid == existing().uid &&
+        (
+          // Action 1: Update display name without altering bestScore
+          (
+            incoming().bestScore == existing().bestScore &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          ) ||
+          // Action 2: Record a strictly higher personal bestScore
+          (
+            incoming().bestScore > existing().bestScore &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['bestScore', 'displayName', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+    }
+  }
+}

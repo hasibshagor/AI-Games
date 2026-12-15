@@ -1,0 +1,218 @@
+{
+  "entities": {
+    "CustomMusicConfig": {
+      "title": "CustomMusicConfig",
+      "description": "Global active background music configuration shared by all Border Watch players.",
+      "type": "object",
+      "properties": {
+        "active": {
+          "type": "boolean",
+          "description": "True when an admin custom track is active; false when default ambient audio is active."
+        },
+        "trackId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Active music_tracks document ID, or 'default' when inactive."
+        },
+        "fileName": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Original filename of the active custom music file."
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["audio/mpeg", "audio/wav", "audio/ogg"],
+          "description": "MIME type of the active audio file."
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "description": "Total byte size of the audio file (0 when inactive, max 10485760)."
+        },
+        "chunkCount": {
+          "type": "integer",
+          "description": "Number of base64 chunks stored under music_tracks/{trackId}/chunks (0..32)."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the admin who updated the music configuration."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": [
+        "active",
+        "trackId",
+        "fileName",
+        "mimeType",
+        "sizeBytes",
+        "chunkCount",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "MusicTrack": {
+      "title": "MusicTrack",
+      "description": "Metadata document for an uploaded custom background music track.",
+      "type": "object",
+      "properties": {
+        "trackId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique track identifier matching the document ID."
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Original filename of the uploaded track."
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["audio/mpeg", "audio/wav", "audio/ogg"],
+          "description": "Normalized MIME type."
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "description": "Total byte size of the uploaded audio file (1..10485760)."
+        },
+        "chunkCount": {
+          "type": "integer",
+          "description": "Total number of base64 chunks (1..32)."
+        },
+        "uploadedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the admin who uploaded this track."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the track was created."
+        }
+      },
+      "required": [
+        "trackId",
+        "fileName",
+        "mimeType",
+        "sizeBytes",
+        "chunkCount",
+        "uploadedByUid",
+        "createdAt"
+      ]
+    },
+    "MusicTrackChunk": {
+      "title": "MusicTrackChunk",
+      "description": "Sequential base64 audio payload chunk under a music track.",
+      "type": "object",
+      "properties": {
+        "trackId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent track ID."
+        },
+        "index": {
+          "type": "integer",
+          "description": "Zero-based chunk index (0..31)."
+        },
+        "data": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500000,
+          "description": "Base64-encoded slice of the audio file."
+        },
+        "uploadedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the admin who uploaded this chunk."
+        }
+      },
+      "required": ["trackId", "index", "data", "uploadedByUid"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authoritative admin record for elevated RBAC checks.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254
+        }
+      },
+      "required": ["uid", "email"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Per-player global best score record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique Firebase Auth UID of the player."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24,
+          "description": "Player-chosen display name."
+        },
+        "bestScore": {
+          "type": "integer",
+          "description": "Player's highest recorded 60-second score (0..5000)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last profile or high-score update."
+        }
+      },
+      "required": ["uid", "displayName", "bestScore", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/game_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/CustomMusicConfig" },
+      "description": "Global game configuration documents; 'custom_music' stores the currently active custom background music pointer."
+    },
+    "/music_tracks/{trackId}": {
+      "schema": { "$ref": "#/entities/MusicTrack" },
+      "description": "Uploaded custom background music track metadata."
+    },
+    "/music_tracks/{trackId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/MusicTrackChunk" },
+      "description": "Immutable base64 audio chunks belonging to a MusicTrack."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin directory records isolated from public reads."
+    },
+    "/leaderboard/{playerUid}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Publicly readable global leaderboard entries keyed by player UID; players may only create/update their own record and never lower bestScore."
+    }
+  }
+}

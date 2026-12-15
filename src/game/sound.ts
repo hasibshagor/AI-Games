@@ -4,12 +4,28 @@ class SoundEngine {
   private musicEnabled = true;
   private musicVolume = 0.35;
   private hasInteracted = false;
+  private previewDucking = false;
+  private autoplayBlocked = false;
+  private autoplayListeners = new Set<(blocked: boolean) => void>();
 
+  // Procedural default ambient music nodes
   private musicMasterGain: GainNode | null = null;
   private musicRunning = false;
   private musicNoteTimer: number | null = null;
   private windNoiseSource: AudioBufferSourceNode | null = null;
   private windLfo: OscillatorNode | null = null;
+
+  // Custom cloud background music state
+  private customTrackId: string | null = null;
+  private customObjectUrl: string | null = null;
+  private customAudioBuffer: AudioBuffer | null = null;
+  private customSource: AudioBufferSourceNode | null = null;
+  private customGain: GainNode | null = null;
+  private customPlaying = false;
+  private customStartedAt = 0;
+  private customPausedAt = 0;
+  private customAudioEl: HTMLAudioElement | null = null;
+  private customLoadNonce = 0;
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -32,10 +48,38 @@ class SoundEngine {
     return this.ensureContext();
   }
 
+  private setAutoplayBlocked(blocked: boolean) {
+    if (this.autoplayBlocked === blocked) return;
+    this.autoplayBlocked = blocked;
+    for (const listener of this.autoplayListeners) {
+      listener(blocked);
+    }
+  }
+
+  public onAutoplayBlockedChange(listener: (blocked: boolean) => void): () => void {
+    this.autoplayListeners.add(listener);
+    listener(this.autoplayBlocked);
+    return () => {
+      this.autoplayListeners.delete(listener);
+    };
+  }
+
+  public isAutoplayBlocked(): boolean {
+    return this.autoplayBlocked;
+  }
+
   public notifyUserInteraction() {
     this.hasInteracted = true;
-    if (this.musicEnabled) {
-      this.startAmbientMusic();
+    const ctx = this.ensureContext();
+    if (ctx && ctx.state === 'suspended') {
+      void ctx.resume().then(() => {
+        if (this.musicEnabled && !this.previewDucking) {
+          this.startActiveMusic();
+        }
+      });
+    }
+    if (this.musicEnabled && !this.previewDucking) {
+      this.startActiveMusic();
     }
   }
 
@@ -48,9 +92,15 @@ class SoundEngine {
   }
 
   public setMusicEnabled(enabled: boolean) {
+    if (this.musicEnabled === enabled) return;
     this.musicEnabled = enabled;
-    if (enabled && this.hasInteracted) {
-      this.startAmbientMusic();
+    if (!enabled) {
+      this.pauseCustomTrack();
+      this.setAutoplayBlocked(false);
+    } else if (this.hasInteracted && !this.previewDucking) {
+      this.startActiveMusic();
+    } else if (this.customTrackId && !this.previewDucking) {
+      this.startActiveMusic();
     }
     this.updateMusicGain();
   }
@@ -68,24 +118,222 @@ class SoundEngine {
     return this.musicVolume;
   }
 
+  public setPreviewDucking(ducking: boolean) {
+    if (this.previewDucking === ducking) return;
+    this.previewDucking = ducking;
+    if (ducking) {
+      this.pauseCustomTrack();
+    } else if (this.musicEnabled && (this.hasInteracted || this.customTrackId)) {
+      this.startActiveMusic();
+    }
+    this.updateMusicGain();
+  }
+
+  public async setCustomMusicTrack(track: {
+    trackId: string;
+    blob: Blob;
+    arrayBuffer: ArrayBuffer;
+  }) {
+    if (this.customTrackId === track.trackId) return;
+
+    const nonce = ++this.customLoadNonce;
+    this.stopAmbientMusic();
+    this.stopCustomTrack(true);
+
+    this.customTrackId = track.trackId;
+    this.customPausedAt = 0;
+    this.customObjectUrl = URL.createObjectURL(track.blob);
+
+    const ctx = this.ensureContext();
+    if (ctx) {
+      try {
+        const decoded = await ctx.decodeAudioData(track.arrayBuffer.slice(0));
+        if (nonce !== this.customLoadNonce) return;
+        this.customAudioBuffer = decoded;
+      } catch {
+        if (nonce !== this.customLoadNonce) return;
+        this.customAudioBuffer = null;
+      }
+    }
+
+    if (this.musicEnabled && !this.previewDucking) {
+      this.startActiveMusic();
+    }
+  }
+
+  public clearCustomMusicTrack() {
+    this.customLoadNonce += 1;
+    if (!this.customTrackId) return;
+    this.stopCustomTrack(true);
+    this.customTrackId = null;
+    this.setAutoplayBlocked(false);
+
+    if (this.musicEnabled && !this.previewDucking && this.hasInteracted) {
+      this.startAmbientMusic();
+    }
+  }
+
+  private getEffectiveCustomGain(): number {
+    if (!this.musicEnabled || this.previewDucking) return 0;
+    return this.musicVolume * 0.85;
+  }
+
+  private getEffectiveAmbientGain(): number {
+    if (!this.musicEnabled || this.previewDucking || this.customTrackId) return 0;
+    return this.musicVolume * 0.24;
+  }
+
   private updateMusicGain() {
-    if (!this.ctx || !this.musicMasterGain) return;
-    const target = this.musicEnabled ? this.musicVolume * 0.24 : 0;
-    this.musicMasterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.15);
+    if (this.ctx && this.musicMasterGain) {
+      this.musicMasterGain.gain.setTargetAtTime(
+        this.getEffectiveAmbientGain(),
+        this.ctx.currentTime,
+        0.1
+      );
+    }
+    if (this.ctx && this.customGain) {
+      this.customGain.gain.setTargetAtTime(
+        this.getEffectiveCustomGain(),
+        this.ctx.currentTime,
+        0.04
+      );
+    }
+    if (this.customAudioEl) {
+      this.customAudioEl.volume = this.getEffectiveCustomGain();
+      this.customAudioEl.muted = !this.musicEnabled || this.previewDucking;
+    }
+  }
+
+  private startActiveMusic() {
+    if (!this.musicEnabled || this.previewDucking) return;
+    if (this.customTrackId) {
+      this.stopAmbientMusic();
+      this.startOrResumeCustomTrack();
+    } else if (this.hasInteracted) {
+      this.startAmbientMusic();
+    }
+  }
+
+  private startOrResumeCustomTrack() {
+    if (!this.customTrackId || this.customPlaying) return;
+
+    if (this.customAudioBuffer) {
+      const ctx = this.ensureContext();
+      if (!ctx) return;
+
+      if (ctx.state === 'suspended' && !this.hasInteracted) {
+        this.setAutoplayBlocked(true);
+        return;
+      }
+
+      if (!this.customGain) {
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(this.getEffectiveCustomGain(), ctx.currentTime);
+        gain.connect(ctx.destination);
+        this.customGain = gain;
+      } else {
+        this.customGain.gain.setValueAtTime(this.getEffectiveCustomGain(), ctx.currentTime);
+      }
+
+      const duration = Math.max(0.01, this.customAudioBuffer.duration);
+      const offset = this.customPausedAt % duration;
+
+      const source = ctx.createBufferSource();
+      source.buffer = this.customAudioBuffer;
+      source.loop = true;
+      source.connect(this.customGain);
+      source.start(0, offset);
+
+      this.customSource = source;
+      this.customStartedAt = ctx.currentTime - offset;
+      this.customPlaying = true;
+      this.setAutoplayBlocked(false);
+      return;
+    }
+
+    // Fallback to HTMLAudioElement if Web Audio decodeAudioData was unsupported
+    if (this.customObjectUrl) {
+      if (!this.customAudioEl) {
+        const el = new Audio(this.customObjectUrl);
+        el.loop = true;
+        this.customAudioEl = el;
+      }
+      this.customAudioEl.volume = this.getEffectiveCustomGain();
+      this.customAudioEl.muted = !this.musicEnabled || this.previewDucking;
+      this.customAudioEl
+        .play()
+        .then(() => {
+          this.customPlaying = true;
+          this.setAutoplayBlocked(false);
+        })
+        .catch(() => {
+          this.customPlaying = false;
+          this.setAutoplayBlocked(true);
+        });
+    }
+  }
+
+  private pauseCustomTrack() {
+    if (!this.customPlaying) return;
+
+    if (this.customSource && this.ctx && this.customAudioBuffer) {
+      const duration = Math.max(0.01, this.customAudioBuffer.duration);
+      this.customPausedAt = (this.ctx.currentTime - this.customStartedAt) % duration;
+      try {
+        this.customSource.stop();
+        this.customSource.disconnect();
+      } catch {
+        // Ignore already-stopped source
+      }
+      this.customSource = null;
+      this.customPlaying = false;
+      return;
+    }
+
+    if (this.customAudioEl) {
+      this.customAudioEl.pause();
+      this.customPausedAt = this.customAudioEl.currentTime;
+      this.customPlaying = false;
+    }
+  }
+
+  private stopCustomTrack(revokeUrl: boolean) {
+    if (this.customSource) {
+      try {
+        this.customSource.stop();
+        this.customSource.disconnect();
+      } catch {
+        // Ignore already-stopped source
+      }
+      this.customSource = null;
+    }
+    if (this.customAudioEl) {
+      try {
+        this.customAudioEl.pause();
+        this.customAudioEl.src = '';
+      } catch {
+        // Ignore media teardown errors
+      }
+      this.customAudioEl = null;
+    }
+    if (revokeUrl && this.customObjectUrl) {
+      URL.revokeObjectURL(this.customObjectUrl);
+      this.customObjectUrl = null;
+    }
+    this.customAudioBuffer = null;
+    this.customPlaying = false;
+    this.customPausedAt = 0;
   }
 
   private startAmbientMusic() {
-    if (this.musicRunning || !this.hasInteracted) return;
+    if (this.musicRunning || !this.hasInteracted || this.customTrackId) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
 
     this.musicRunning = true;
 
     const master = ctx.createGain();
-    master.gain.setValueAtTime(
-      this.musicEnabled ? this.musicVolume * 0.24 : 0,
-      ctx.currentTime
-    );
+    master.gain.setValueAtTime(this.getEffectiveAmbientGain(), ctx.currentTime);
     master.connect(ctx.destination);
     this.musicMasterGain = master;
 
@@ -137,7 +385,7 @@ class SoundEngine {
     let step = 0;
 
     const triggerPadNote = () => {
-      if (!this.ctx || !this.musicMasterGain || !this.musicEnabled) return;
+      if (!this.ctx || !this.musicMasterGain || !this.musicEnabled || this.customTrackId) return;
       if (this.ctx.state !== 'running') return;
 
       const now = this.ctx.currentTime;
@@ -177,7 +425,7 @@ class SoundEngine {
     this.musicNoteTimer = window.setInterval(triggerPadNote, 3200);
   }
 
-  public dispose() {
+  private stopAmbientMusic() {
     if (this.musicNoteTimer !== null) {
       window.clearInterval(this.musicNoteTimer);
       this.musicNoteTimer = null;
@@ -188,7 +436,22 @@ class SoundEngine {
     } catch {
       // Ignore already-stopped audio nodes
     }
+    this.windNoiseSource = null;
+    this.windLfo = null;
+    if (this.musicMasterGain) {
+      try {
+        this.musicMasterGain.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
+      this.musicMasterGain = null;
+    }
     this.musicRunning = false;
+  }
+
+  public dispose() {
+    this.stopAmbientMusic();
+    this.stopCustomTrack(true);
   }
 
   public playShot() {
