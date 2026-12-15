@@ -1,0 +1,6 @@
+{
+  "name": "Border Watch",
+  "description": "A 2D forest sniper arcade game built with Phaser.js. Track and hit the moving target weaving behind trees and bushes within 60 seconds.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
